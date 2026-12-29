@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -40,6 +41,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -134,12 +136,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleIncomingIntent(intent)
         setContent {
             LocalRecorderTheme {
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 LocalRecorderApp(state = state, vm = viewModel)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingIntent(intent)
     }
 
     override fun onResume() {
@@ -150,6 +158,23 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         viewModel.onAppStopped()
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val uri: Uri? = when (intent.action) {
+            Intent.ACTION_SEND -> if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            Intent.ACTION_VIEW -> intent.data
+            else -> null
+        }
+        if (uri != null) {
+            viewModel.importAudioUri(uri)
+        }
     }
 }
 
@@ -217,6 +242,9 @@ private fun RecordingsHomeScreen(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var dismissedSetupPrompt by rememberSaveable { mutableStateOf(false) }
     val coral = recorderCoralColor()
+    val audioImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) vm.importAudioUri(uri)
+    }
 
     fun openLocalCoreSetup(cap: Capability) {
         runCatching { context.startActivity(LocalCoreClient.createSetupIntent(cap)) }
@@ -240,6 +268,18 @@ private fun RecordingsHomeScreen(
                 )
                 Spacer(Modifier.height(8.dp))
 
+                ListItem(
+                    headlineContent = { Text("Import audio") },
+                    supportingContent = { Text("Transcribe a call recording, voicemail, or audio file") },
+                    leadingContent = { Icon(Icons.Outlined.AudioFile, contentDescription = null) },
+                    trailingContent = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable {
+                        showSettingsSheet = false
+                        audioImporter.launch(arrayOf("audio/*"))
+                    },
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
                 ListItem(
                     headlineContent = { Text("Transcription") },
                     supportingContent = {
@@ -829,7 +869,8 @@ private fun RecordingDetailScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Audio file (.wav)")
+                        val ext = File(entry.audioPath).extension.lowercase().ifBlank { "wav" }
+                        Text("Audio file (.$ext)")
                     }
                 }
             },
@@ -861,7 +902,8 @@ private fun RecordingDetailScreen(
                 InfoRow("Recorded", recordedAt)
                 InfoRow("Duration", RecordingEntry.formatDuration(durationMs))
                 InfoRow("Audio size", fileSize)
-                InfoRow("Format", "16 kHz Mono WAV")
+                val extLabel = File(entry.audioPath).extension.uppercase().ifBlank { "WAV" }
+                InfoRow("Format", if (extLabel == "WAV") "16 kHz Mono WAV" else "$extLabel audio")
                 InfoRow("Transcript words", "$wordCount")
                 if (state.lastRunDetails.isNotBlank()) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
@@ -1322,9 +1364,16 @@ private fun shareText(context: Context, title: String, content: String) {
 private fun shareAudioFile(context: Context, entry: RecordingEntry) {
     val file = File(entry.audioPath)
     if (!file.isFile) return
+    val mime = when (file.extension.lowercase()) {
+        "ogg", "opus" -> "audio/ogg"
+        "m4a", "mp4", "aac" -> "audio/mp4"
+        "mp3" -> "audio/mpeg"
+        "flac" -> "audio/flac"
+        else -> "audio/wav"
+    }
     val uri = FileProvider.getUriForFile(context, "com.localcore.recorder.fileprovider", file)
     val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "audio/wav"
+        type = mime
         putExtra(Intent.EXTRA_STREAM, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }

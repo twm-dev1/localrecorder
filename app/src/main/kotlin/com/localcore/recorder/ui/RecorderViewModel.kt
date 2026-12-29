@@ -2,6 +2,9 @@ package com.localcore.recorder.ui
 
 import android.app.Application
 import android.content.Intent
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -30,6 +33,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 
 data class RecorderUiState(
     val recordings: List<RecordingEntry> = emptyList(),
@@ -143,6 +150,106 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
 
     fun onAppStopped() {
         playback.releaseIfNotPlaying()
+    }
+
+    /**
+     * Imports an external audio file (e.g. GrapheneOS call recording, voicemail, or audio note)
+     * into LocalRecorder's private storage, opens it immediately, and starts offline transcription.
+     */
+    fun importAudioUri(uri: Uri) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val imported = withContext(Dispatchers.IO) {
+                runCatching {
+                    val displayName = resolveDisplayName(ctx, uri)
+                    val ext = resolveAudioExtension(ctx, uri, displayName)
+                    val id = UUID.randomUUID().toString()
+                    val dest = File(RecordingRepository.recordingsDir(ctx), "$id.$ext")
+                    ctx.contentResolver.openInputStream(uri)?.use { inp ->
+                        dest.outputStream().use { out -> inp.copyTo(out, 64 * 1024) }
+                    } ?: error("Couldn't read selected audio file")
+
+                    val durationMs = extractDurationMs(dest)
+                    val cleanTitle = displayName
+                        ?.substringBeforeLast('.')
+                        ?.replace('_', ' ')
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: ("Imported " + SimpleDateFormat("MMM d • HH:mm", Locale.US).format(Date()))
+
+                    val entry = RecordingEntry(
+                        id = id,
+                        title = cleanTitle,
+                        createdAtMs = System.currentTimeMillis(),
+                        durationMs = durationMs,
+                        audioPath = dest.absolutePath,
+                        waveformPeaks = syntheticWaveform(id, 96),
+                    )
+                    val updated = RecordingRepository.upsert(ctx, entry)
+                    val totalBytes = updated.sumOf { r -> File(r.audioPath).takeIf { it.isFile }?.length() ?: 0L }
+                    Triple(entry, updated, totalBytes)
+                }
+            }
+
+            imported.onSuccess { (entry, updated, totalBytes) ->
+                playback.prepareMetadata(entry.audioPath, entry.durationMs)
+                _state.update {
+                    it.copy(
+                        recordings = updated,
+                        totalStorageBytes = totalBytes,
+                        selectedRecordingId = entry.id,
+                        snackbarMessage = "Imported \"${entry.title}\"",
+                        lastRunDetails = "",
+                    )
+                }
+                val speechReady = _state.value.speechStatus == FeatureStatus.AVAILABLE ||
+                    runCatching { localCore.checkStatus(Capability.SPEECH) }.getOrDefault(FeatureStatus.UNAVAILABLE) == FeatureStatus.AVAILABLE
+                if (speechReady) {
+                    retranscribeSelected()
+                }
+            }.onFailure { e ->
+                _state.update { it.copy(snackbarMessage = "Couldn't import audio: ${e.message}") }
+            }
+        }
+    }
+
+    private fun resolveDisplayName(ctx: Application, uri: Uri): String? = runCatching {
+        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+
+    private fun resolveAudioExtension(ctx: Application, uri: Uri, displayName: String?): String {
+        val fromName = displayName?.substringAfterLast('.', "")?.lowercase()?.takeIf { it.length in 2..5 }
+        if (fromName != null) return fromName
+        val mime = ctx.contentResolver.getType(uri)?.lowercase().orEmpty()
+        return when {
+            "ogg" in mime || "opus" in mime -> "ogg"
+            "mp4" in mime || "m4a" in mime || "aac" in mime -> "m4a"
+            "mpeg" in mime || "mp3" in mime -> "mp3"
+            "amr" in mime -> "amr"
+            "flac" in mime -> "flac"
+            else -> "wav"
+        }
+    }
+
+    private fun extractDurationMs(file: File): Long = runCatching {
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(file.absolutePath)
+            mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 1_000L
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }.getOrDefault(1_000L)
+
+    private fun syntheticWaveform(seed: String, bars: Int): List<Float> {
+        var h = seed.hashCode().toLong()
+        return List(bars) { idx ->
+            h = h * 6364136223846793005L + 1442695040888963407L + idx
+            val norm = ((h ushr 33) and 0xFFFFL).toFloat() / 65535f
+            (0.18f + norm * 0.58f).coerceIn(0.12f, 0.85f)
+        }
     }
 
     fun closeDetail() {
