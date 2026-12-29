@@ -137,8 +137,12 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
 
     fun openRecording(id: String) {
         val entry = _state.value.recordings.firstOrNull { it.id == id } ?: return
-        playback.load(entry.audioPath)
+        playback.prepareMetadata(entry.audioPath, entry.durationMs)
         _state.update { it.copy(selectedRecordingId = id, snackbarMessage = "", lastRunDetails = "") }
+    }
+
+    fun onAppStopped() {
+        playback.releaseIfNotPlaying()
     }
 
     fun closeDetail() {

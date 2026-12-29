@@ -27,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -187,10 +188,22 @@ class RecordingForegroundService : Service() {
 
             try {
                 recorder.startRecording()
+                var hwPaused = false
                 while (isActive && !isStoppingFlag.get()) {
+                    if (isPausedFlag.get()) {
+                        if (!hwPaused) {
+                            runCatching { recorder.stop() }
+                            hwPaused = true
+                        }
+                        delay(120L)
+                        continue
+                    } else if (hwPaused) {
+                        runCatching { recorder.startRecording() }
+                        hwPaused = false
+                    }
+
                     val read = recorder.read(readBuf, 0, readBuf.size)
                     if (read <= 0) continue
-                    if (isPausedFlag.get()) continue
 
                     writer.writePcm16(readBuf, read)
                     totalSamplesWritten += read

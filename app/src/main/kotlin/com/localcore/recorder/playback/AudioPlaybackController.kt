@@ -20,6 +20,10 @@ data class PlaybackState(
     val speed: Float = 1.0f,
 )
 
+/**
+ * Lazy-allocating MediaPlayer wrapper so viewing a recording detail screen without playing
+ * holds zero native audio resources, and backgrounding while paused releases MediaPlayer cleanly.
+ */
 class AudioPlaybackController(private val scope: CoroutineScope) {
     private var player: MediaPlayer? = null
     private var pollJob: Job? = null
@@ -27,38 +31,57 @@ class AudioPlaybackController(private val scope: CoroutineScope) {
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
-    fun load(audioPath: String) {
-        if (_state.value.loadedAudioPath == audioPath && player != null) return
+    fun prepareMetadata(audioPath: String, knownDurationMs: Long) {
+        if (_state.value.loadedAudioPath == audioPath) return
         release()
+        _state.value = PlaybackState(
+            loadedAudioPath = audioPath,
+            isPlaying = false,
+            positionMs = 0L,
+            durationMs = knownDurationMs.coerceAtLeast(1L),
+            speed = 1.0f,
+        )
+    }
+
+    private fun ensurePlayer(audioPath: String): MediaPlayer? {
+        if (_state.value.loadedAudioPath == audioPath && player != null) return player
+        releasePlayerOnly()
         val mp = MediaPlayer()
-        runCatching {
+        return runCatching {
             mp.setDataSource(audioPath)
             mp.prepare()
             mp.setOnCompletionListener {
+                pollJob?.cancel()
+                pollJob = null
                 _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
             }
             player = mp
-            _state.value = PlaybackState(
-                loadedAudioPath = audioPath,
-                isPlaying = false,
-                positionMs = 0L,
-                durationMs = mp.duration.toLong().coerceAtLeast(1L),
-                speed = 1.0f,
-            )
-        }.onFailure {
+            val dur = mp.duration.toLong().coerceAtLeast(1L)
+            val savedPos = _state.value.positionMs.coerceIn(0L, dur)
+            if (savedPos > 0L) {
+                mp.seekTo(savedPos.toInt())
+            }
+            _state.update {
+                it.copy(
+                    loadedAudioPath = audioPath,
+                    durationMs = dur,
+                    positionMs = savedPos,
+                )
+            }
+            mp
+        }.getOrElse {
             runCatching { mp.release() }
+            null
         }
     }
 
     fun togglePlayPause(audioPath: String) {
-        if (_state.value.loadedAudioPath != audioPath || player == null) {
-            load(audioPath)
-        }
-        val mp = player ?: return
+        val mp = ensurePlayer(audioPath) ?: return
         if (mp.isPlaying) {
             mp.pause()
-            _state.update { it.copy(isPlaying = false, positionMs = mp.currentPosition.toLong()) }
             pollJob?.cancel()
+            pollJob = null
+            _state.update { it.copy(isPlaying = false, positionMs = mp.currentPosition.toLong()) }
         } else {
             if (mp.currentPosition >= mp.duration - 100) {
                 mp.seekTo(0)
@@ -71,17 +94,14 @@ class AudioPlaybackController(private val scope: CoroutineScope) {
     }
 
     fun seekTo(ms: Long) {
-        val mp = player ?: return
-        val clamped = ms.coerceIn(0L, mp.duration.toLong())
-        mp.seekTo(clamped.toInt())
+        val dur = _state.value.durationMs.coerceAtLeast(1L)
+        val clamped = ms.coerceIn(0L, dur)
+        player?.seekTo(clamped.toInt())
         _state.update { it.copy(positionMs = clamped) }
     }
 
     fun seekAndPlay(audioPath: String, ms: Long) {
-        if (_state.value.loadedAudioPath != audioPath || player == null) {
-            load(audioPath)
-        }
-        val mp = player ?: return
+        val mp = ensurePlayer(audioPath) ?: return
         val clamped = ms.coerceIn(0L, mp.duration.toLong())
         mp.seekTo(clamped.toInt())
         if (!mp.isPlaying) {
@@ -93,8 +113,8 @@ class AudioPlaybackController(private val scope: CoroutineScope) {
     }
 
     fun skipBy(deltaMs: Long) {
-        val mp = player ?: return
-        seekTo(mp.currentPosition.toLong() + deltaMs)
+        val cur = player?.currentPosition?.toLong() ?: _state.value.positionMs
+        seekTo(cur + deltaMs)
     }
 
     fun cycleSpeed() {
@@ -105,6 +125,16 @@ class AudioPlaybackController(private val scope: CoroutineScope) {
         val mp = player ?: return
         if (mp.isPlaying) {
             runCatching { mp.playbackParams = PlaybackParams().setSpeed(next) }
+        }
+    }
+
+    /**
+     * Releases native MediaPlayer when the UI goes to background and audio isn't actively playing,
+     * preserving position and speed for instant resume.
+     */
+    fun releaseIfNotPlaying() {
+        if (!_state.value.isPlaying) {
+            releasePlayerOnly()
         }
     }
 
@@ -123,7 +153,7 @@ class AudioPlaybackController(private val scope: CoroutineScope) {
         }
     }
 
-    fun release() {
+    private fun releasePlayerOnly() {
         pollJob?.cancel()
         pollJob = null
         runCatching {
@@ -131,6 +161,10 @@ class AudioPlaybackController(private val scope: CoroutineScope) {
             player?.release()
         }
         player = null
+    }
+
+    fun release() {
+        releasePlayerOnly()
         _state.value = PlaybackState()
     }
 }

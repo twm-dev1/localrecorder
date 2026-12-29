@@ -22,22 +22,76 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Idiomatic Kotlin Coroutines / Flow client for LocalCore's AIDL Bound Service.
  * Requires ZERO INTERNET permission in client apps (Recorder, Journal, Notebook, Translate).
+ *
+ * Automatically unbinds after [idleUnbindMs] of inactivity (and shortly after one-shot status checks)
+ * so Android/GrapheneOS can freeze `:engine` when idle for zero background battery draw.
  */
-class LocalCoreClient(private val context: Context) {
+class LocalCoreClient(
+    private val context: Context,
+    private val idleUnbindMs: Long = 20_000L,
+) {
     private val appContext = context.applicationContext
     private val bindMutex = Mutex()
+    private val activeOps = AtomicInteger(0)
+
     @Volatile
     private var service: ILocalCoreService? = null
+    @Volatile
     private var connection: ServiceConnection? = null
+    @Volatile
+    private var unbindFuture: ScheduledFuture<*>? = null
 
     val isConnected: Boolean
         get() = service?.asBinder()?.isBinderAlive == true
 
+    private fun cancelScheduledUnbind() {
+        unbindFuture?.cancel(false)
+        unbindFuture = null
+    }
+
+    private fun beginOp() {
+        activeOps.incrementAndGet()
+        cancelScheduledUnbind()
+    }
+
+    private fun endOp(delayMs: Long = idleUnbindMs) {
+        val remaining = activeOps.decrementAndGet().coerceAtLeast(0)
+        if (remaining == 0 && delayMs > 0L) {
+            scheduleIdleUnbind(delayMs)
+        }
+    }
+
+    private fun scheduleIdleUnbind(delayMs: Long) {
+        cancelScheduledUnbind()
+        unbindFuture = idleScheduler.schedule(
+            {
+                if (activeOps.get() == 0) {
+                    disconnectInternal()
+                }
+            },
+            delayMs,
+            TimeUnit.MILLISECONDS,
+        )
+    }
+
+    private fun disconnectInternal() {
+        val conn = connection ?: return
+        connection = null
+        service = null
+        runCatching { appContext.unbindService(conn) }
+    }
+
     suspend fun connect(timeoutMs: Long = 10_000L): ILocalCoreService = bindMutex.withLock {
+        cancelScheduledUnbind()
         val current = service
         if (current != null && current.asBinder().isBinderAlive) return current
 
@@ -81,21 +135,30 @@ class LocalCoreClient(private val context: Context) {
     }
 
     fun disconnect() {
-        connection?.let { conn ->
-            runCatching { appContext.unbindService(conn) }
-        }
-        connection = null
-        service = null
+        cancelScheduledUnbind()
+        activeOps.set(0)
+        disconnectInternal()
     }
 
     suspend fun checkStatus(capability: Capability): FeatureStatus = withContext(Dispatchers.IO) {
-        val svc = connect()
-        FeatureStatus.fromCode(svc.checkStatus(capability.wireName))
+        beginOp()
+        try {
+            val svc = connect()
+            FeatureStatus.fromCode(svc.checkStatus(capability.wireName))
+        } finally {
+            // Release binding quickly after one-shot status checks so `:engine` can freeze when idle
+            endOp(delayMs = 2_500L)
+        }
     }
 
     suspend fun getCapabilitiesJson(): JSONObject = withContext(Dispatchers.IO) {
-        val svc = connect()
-        JSONObject(svc.getCapabilitiesJson())
+        beginOp()
+        try {
+            val svc = connect()
+            JSONObject(svc.getCapabilitiesJson())
+        } finally {
+            endOp(delayMs = 5_000L)
+        }
     }
 
     fun generateStream(
@@ -150,13 +213,15 @@ class LocalCoreClient(private val context: Context) {
         text: String,
         targetLanguage: String,
         sourceLanguage: String = "auto",
-        options: GenerationOptions = GenerationOptions(maxTokens = 512, temperature = 0.2f),
+        options: GenerationOptions = GenerationOptions(maxTokens = 512, temperature = 0.15f),
+        register: String = "auto",
     ): Flow<StreamEvent> = streamRequest(
         JSONObject().apply {
             put("task", "translate")
             put("input", text)
             put("sourceLang", sourceLanguage)
             put("targetLang", targetLanguage)
+            put("register", register)
             put("options", options.toJson())
         },
     )
@@ -166,15 +231,23 @@ class LocalCoreClient(private val context: Context) {
         prompt: String = "Describe this image clearly and concisely.",
         options: GenerationOptions = GenerationOptions(maxTokens = 256, temperature = 0.3f),
     ): Flow<StreamEvent> = callbackFlow {
+        beginOp()
+        val opEnded = AtomicBoolean(false)
+        fun finishOp() {
+            if (opEnded.compareAndSet(false, true)) endOp()
+        }
+
         val svc = try {
             connect()
         } catch (t: Throwable) {
+            finishOp()
             trySend(StreamEvent.Error("", -1, t.message ?: "Connection failed"))
             close()
             return@callbackFlow
         }
         val pfd = appContext.contentResolver.openFileDescriptor(imageUri, "r")
         if (pfd == null) {
+            finishOp()
             trySend(StreamEvent.Error("", -2, "Could not open image URI"))
             close()
             return@callbackFlow
@@ -185,11 +258,13 @@ class LocalCoreClient(private val context: Context) {
             }
 
             override fun onCompleted(requestId: String, fullText: String, metricsJson: String) {
+                finishOp()
                 trySend(StreamEvent.Completed(requestId, fullText, GenerationMetrics.fromJson(metricsJson)))
                 close()
             }
 
             override fun onError(requestId: String, errorCode: Int, message: String) {
+                finishOp()
                 trySend(StreamEvent.Error(requestId, errorCode, message))
                 close()
             }
@@ -197,6 +272,7 @@ class LocalCoreClient(private val context: Context) {
         val reqId = try {
             svc.describeImage(pfd, prompt, options.toJson().toString(), cb)
         } catch (t: Throwable) {
+            finishOp()
             trySend(StreamEvent.Error("", -3, t.message ?: "describeImage failed"))
             close()
             ""
@@ -205,24 +281,30 @@ class LocalCoreClient(private val context: Context) {
         }
         awaitClose {
             if (reqId.isNotEmpty()) runCatching { svc.cancelRequest(reqId) }
+            finishOp()
         }
     }
 
     suspend fun embedTexts(texts: List<String>): EmbeddingResult = withContext(Dispatchers.IO) {
-        val svc = connect()
-        val bundle = svc.embedTexts(texts.toTypedArray())
-        val ok = bundle.getBoolean("ok", false)
-        val dims = bundle.getInt("dims", 0)
-        val count = bundle.getInt("count", 0)
-        val flat = bundle.getFloatArray("values") ?: FloatArray(0)
-        val durationMs = bundle.getLong("durationMs", 0L)
-        val err = bundle.getString("error")
-        val vectors = if (ok && dims > 0 && count > 0 && flat.size >= dims * count) {
-            List(count) { idx -> flat.copyOfRange(idx * dims, (idx + 1) * dims) }
-        } else {
-            emptyList()
+        beginOp()
+        try {
+            val svc = connect()
+            val bundle = svc.embedTexts(texts.toTypedArray())
+            val ok = bundle.getBoolean("ok", false)
+            val dims = bundle.getInt("dims", 0)
+            val count = bundle.getInt("count", 0)
+            val flat = bundle.getFloatArray("values") ?: FloatArray(0)
+            val durationMs = bundle.getLong("durationMs", 0L)
+            val err = bundle.getString("error")
+            val vectors = if (ok && dims > 0 && count > 0 && flat.size >= dims * count) {
+                List(count) { idx -> flat.copyOfRange(idx * dims, (idx + 1) * dims) }
+            } else {
+                emptyList()
+            }
+            EmbeddingResult(ok = ok, dimensions = dims, vectors = vectors, durationMs = durationMs, error = err)
+        } finally {
+            endOp()
         }
-        EmbeddingResult(ok = ok, dimensions = dims, vectors = vectors, durationMs = durationMs, error = err)
     }
 
     fun transcribeAudioFile(
@@ -260,9 +342,16 @@ class LocalCoreClient(private val context: Context) {
         useVad: Boolean,
         language: String,
     ) {
+        beginOp()
+        val opEnded = AtomicBoolean(false)
+        fun finishOp() {
+            if (opEnded.compareAndSet(false, true)) endOp()
+        }
+
         val svc = try {
             connect()
         } catch (t: Throwable) {
+            finishOp()
             runCatching { pfd.close() }
             trySend(TranscriptionEvent.Error("", -1, t.message ?: "Connection failed"))
             close()
@@ -282,6 +371,7 @@ class LocalCoreClient(private val context: Context) {
             }
 
             override fun onCompleted(requestId: String, fullText: String, segmentsJson: String, metricsJson: String) {
+                finishOp()
                 val m = runCatching { JSONObject(metricsJson) }.getOrNull()
                 trySend(
                     TranscriptionEvent.Completed(
@@ -296,6 +386,7 @@ class LocalCoreClient(private val context: Context) {
             }
 
             override fun onError(requestId: String, errorCode: Int, message: String) {
+                finishOp()
                 trySend(TranscriptionEvent.Error(requestId, errorCode, message))
                 close()
             }
@@ -303,6 +394,7 @@ class LocalCoreClient(private val context: Context) {
         val reqId = try {
             svc.transcribeAudio(pfd, opts, cb)
         } catch (t: Throwable) {
+            finishOp()
             trySend(TranscriptionEvent.Error("", -3, t.message ?: "transcribeAudio failed"))
             close()
             ""
@@ -311,6 +403,7 @@ class LocalCoreClient(private val context: Context) {
         }
         awaitClose {
             if (reqId.isNotEmpty()) runCatching { svc.cancelRequest(reqId) }
+            finishOp()
         }
     }
 
@@ -321,19 +414,34 @@ class LocalCoreClient(private val context: Context) {
         onCompleted: (String, List<TranscriptionSegment>, Long) -> Unit = { _, _, _ -> },
         onError: (Int, String) -> Unit = { _, _ -> },
     ): String = withContext(Dispatchers.IO) {
-        val svc = connect()
-        val opts = JSONObject().put("language", language).toString()
-        val cb = object : ITranscriptionCallback.Stub() {
-            override fun onPartial(requestId: String, partialText: String) = onPartial(partialText)
-            override fun onSegment(requestId: String, startMs: Long, endMs: Long, text: String) =
-                onSegment(TranscriptionSegment(startMs, endMs, text))
-            override fun onCompleted(requestId: String, fullText: String, segmentsJson: String, metricsJson: String) {
-                val dur = runCatching { JSONObject(metricsJson).optLong("durationMs", 0L) }.getOrDefault(0L)
-                onCompleted(fullText, TranscriptionSegment.listFromJson(segmentsJson), dur)
-            }
-            override fun onError(requestId: String, errorCode: Int, message: String) = onError(errorCode, message)
+        beginOp()
+        val opEnded = AtomicBoolean(false)
+        fun finishOp() {
+            if (opEnded.compareAndSet(false, true)) endOp()
         }
-        svc.startLiveTranscription(opts, cb)
+
+        try {
+            val svc = connect()
+            val opts = JSONObject().put("language", language).toString()
+            val cb = object : ITranscriptionCallback.Stub() {
+                override fun onPartial(requestId: String, partialText: String) = onPartial(partialText)
+                override fun onSegment(requestId: String, startMs: Long, endMs: Long, text: String) =
+                    onSegment(TranscriptionSegment(startMs, endMs, text))
+                override fun onCompleted(requestId: String, fullText: String, segmentsJson: String, metricsJson: String) {
+                    finishOp()
+                    val dur = runCatching { JSONObject(metricsJson).optLong("durationMs", 0L) }.getOrDefault(0L)
+                    onCompleted(fullText, TranscriptionSegment.listFromJson(segmentsJson), dur)
+                }
+                override fun onError(requestId: String, errorCode: Int, message: String) {
+                    finishOp()
+                    onError(errorCode, message)
+                }
+            }
+            svc.startLiveTranscription(opts, cb)
+        } catch (t: Throwable) {
+            finishOp()
+            throw t
+        }
     }
 
     suspend fun feedLiveAudio(sessionId: String, pcm16: ShortArray, sampleRate: Int = 16_000) {
@@ -365,11 +473,20 @@ class LocalCoreClient(private val context: Context) {
     }
 
     suspend fun unloadModels() {
-        val svc = connect()
-        withContext(Dispatchers.IO) { svc.unloadModels() }
+        beginOp()
+        try {
+            val svc = connect()
+            withContext(Dispatchers.IO) { svc.unloadModels() }
+        } finally {
+            endOp(delayMs = 1_500L)
+        }
     }
 
     companion object {
+        private val idleScheduler = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "lc-client-idle").apply { isDaemon = true }
+        }
+
         /**
          * Creates an Intent that opens LocalCore directly to the Models tab filtered to [capability].
          */
@@ -381,9 +498,16 @@ class LocalCoreClient(private val context: Context) {
     }
 
     private fun streamRequest(payload: JSONObject): Flow<StreamEvent> = callbackFlow {
+        beginOp()
+        val opEnded = AtomicBoolean(false)
+        fun finishOp() {
+            if (opEnded.compareAndSet(false, true)) endOp()
+        }
+
         val svc = try {
             connect()
         } catch (t: Throwable) {
+            finishOp()
             trySend(StreamEvent.Error("", -1, t.message ?: "Connection failed"))
             close()
             return@callbackFlow
@@ -394,11 +518,13 @@ class LocalCoreClient(private val context: Context) {
             }
 
             override fun onCompleted(requestId: String, fullText: String, metricsJson: String) {
+                finishOp()
                 trySend(StreamEvent.Completed(requestId, fullText, GenerationMetrics.fromJson(metricsJson)))
                 close()
             }
 
             override fun onError(requestId: String, errorCode: Int, message: String) {
+                finishOp()
                 trySend(StreamEvent.Error(requestId, errorCode, message))
                 close()
             }
@@ -406,12 +532,14 @@ class LocalCoreClient(private val context: Context) {
         val reqId = try {
             svc.generateStream(payload.toString(), cb)
         } catch (t: Throwable) {
+            finishOp()
             trySend(StreamEvent.Error("", -3, t.message ?: "generateStream failed"))
             close()
             ""
         }
         awaitClose {
             if (reqId.isNotEmpty()) runCatching { svc.cancelRequest(reqId) }
+            finishOp()
         }
     }
 }

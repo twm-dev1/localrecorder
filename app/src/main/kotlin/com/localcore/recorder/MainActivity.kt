@@ -146,6 +146,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.refreshLocalCoreStatus()
     }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.onAppStopped()
+    }
 }
 
 @Composable
