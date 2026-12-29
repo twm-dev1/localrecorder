@@ -33,21 +33,35 @@ import java.io.File
 
 data class RecorderUiState(
     val recordings: List<RecordingEntry> = emptyList(),
+    val totalStorageBytes: Long = 0L,
     val searchQuery: String = "",
+    val starredOnly: Boolean = false,
     val selectedRecordingId: String? = null,
     val live: LiveRecordingState = LiveRecordingState(),
     val playback: PlaybackState = PlaybackState(),
+    val statusChecked: Boolean = false,
     val speechStatus: FeatureStatus = FeatureStatus.UNAVAILABLE,
     val textStatus: FeatureStatus = FeatureStatus.UNAVAILABLE,
     val isSummarizing: Boolean = false,
     val isRetranscribing: Boolean = false,
-    val aiStatusMessage: String = "",
+    val isGeneratingTitle: Boolean = false,
+    val snackbarMessage: String = "",
+    val lastRunDetails: String = "",
 ) {
     val filteredRecordings: List<RecordingEntry>
-        get() = RecordingSearch.filter(recordings, searchQuery)
+        get() {
+            val base = if (starredOnly) recordings.filter { it.isStarred } else recordings
+            return RecordingSearch.filter(base, searchQuery)
+        }
 
     val selectedRecording: RecordingEntry?
         get() = recordings.firstOrNull { it.id == selectedRecordingId }
+
+    val hasAnyStarred: Boolean
+        get() = recordings.any { it.isStarred }
+
+    val isBusyWithAi: Boolean
+        get() = isSummarizing || isRetranscribing || isGeneratingTitle
 }
 
 class RecorderViewModel(application: Application) : AndroidViewModel(application) {
@@ -83,8 +97,21 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshRecordings() {
         viewModelScope.launch {
-            val all = withContext(Dispatchers.IO) { RecordingRepository.loadAll(getApplication()) }
-            _state.update { it.copy(recordings = all) }
+            val (all, totalBytes) = withContext(Dispatchers.IO) {
+                val list = RecordingRepository.loadAll(getApplication())
+                val bytes = list.sumOf { entry ->
+                    val f = File(entry.audioPath)
+                    if (f.isFile) f.length() else 0L
+                }
+                list to bytes
+            }
+            _state.update {
+                it.copy(
+                    recordings = all,
+                    totalStorageBytes = totalBytes,
+                    starredOnly = if (all.none { r -> r.isStarred }) false else it.starredOnly,
+                )
+            }
         }
     }
 
@@ -92,7 +119,7 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val speech = runCatching { localCore.checkStatus(Capability.SPEECH) }.getOrDefault(FeatureStatus.UNAVAILABLE)
             val text = runCatching { localCore.checkStatus(Capability.TEXT) }.getOrDefault(FeatureStatus.UNAVAILABLE)
-            _state.update { it.copy(speechStatus = speech, textStatus = text) }
+            _state.update { it.copy(statusChecked = true, speechStatus = speech, textStatus = text) }
         }
     }
 
@@ -100,16 +127,33 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(searchQuery = query) }
     }
 
+    fun setStarredOnly(starredOnly: Boolean) {
+        _state.update { it.copy(starredOnly = starredOnly) }
+    }
+
+    fun clearSnackbar() {
+        _state.update { it.copy(snackbarMessage = "") }
+    }
+
     fun openRecording(id: String) {
         val entry = _state.value.recordings.firstOrNull { it.id == id } ?: return
         playback.load(entry.audioPath)
-        _state.update { it.copy(selectedRecordingId = id, aiStatusMessage = "") }
+        _state.update { it.copy(selectedRecordingId = id, snackbarMessage = "", lastRunDetails = "") }
     }
 
     fun closeDetail() {
         playback.release()
         aiJob?.cancel()
-        _state.update { it.copy(selectedRecordingId = null, isSummarizing = false, isRetranscribing = false, aiStatusMessage = "") }
+        _state.update {
+            it.copy(
+                selectedRecordingId = null,
+                isSummarizing = false,
+                isRetranscribing = false,
+                isGeneratingTitle = false,
+                snackbarMessage = "",
+                lastRunDetails = "",
+            )
+        }
     }
 
     // --- Recording Service Controls ---
@@ -175,7 +219,12 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
             val updated = withContext(Dispatchers.IO) {
                 RecordingRepository.upsert(getApplication(), current.copy(isStarred = !current.isStarred))
             }
-            _state.update { it.copy(recordings = updated) }
+            _state.update {
+                it.copy(
+                    recordings = updated,
+                    starredOnly = if (updated.none { r -> r.isStarred }) false else it.starredOnly,
+                )
+            }
         }
     }
 
@@ -184,26 +233,35 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
             playback.release()
         }
         viewModelScope.launch {
-            val updated = withContext(Dispatchers.IO) { RecordingRepository.delete(getApplication(), id) }
+            val (updated, totalBytes) = withContext(Dispatchers.IO) {
+                val list = RecordingRepository.delete(getApplication(), id)
+                val bytes = list.sumOf { entry ->
+                    val f = File(entry.audioPath)
+                    if (f.isFile) f.length() else 0L
+                }
+                list to bytes
+            }
             _state.update {
                 it.copy(
                     recordings = updated,
+                    totalStorageBytes = totalBytes,
                     selectedRecordingId = if (it.selectedRecordingId == id) null else it.selectedRecordingId,
+                    starredOnly = if (updated.none { r -> r.isStarred }) false else it.starredOnly,
                 )
             }
         }
     }
 
-    // --- LocalCore Offline AI Actions ---
+    // --- On-Device AI Actions ---
     fun summarizeSelected(style: SummaryStyle = SummaryStyle.THREE_BULLETS) {
         val entry = _state.value.selectedRecording ?: return
         if (entry.transcript.isBlank()) {
-            _state.update { it.copy(aiStatusMessage = "Transcribe the recording first before summarizing.") }
+            _state.update { it.copy(snackbarMessage = "Transcribe the recording first to generate a summary.") }
             return
         }
         aiJob?.cancel()
         aiJob = viewModelScope.launch {
-            _state.update { it.copy(isSummarizing = true, aiStatusMessage = "Summarizing offline via LocalCore…") }
+            _state.update { it.copy(isSummarizing = true, snackbarMessage = "") }
             val sb = StringBuilder()
             localCore.summarize(entry.transcript, style = style).collect { ev ->
                 when (ev) {
@@ -227,17 +285,22 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
                                 latest.copy(summary = finalSummary, summaryStyle = style.wireName),
                             )
                         }
+                        val details = "Summary: ${ev.metrics.generatedTokens} tokens • " +
+                            "${"%.1f".format(ev.metrics.decodeTokPerSec)} tok/s (${"%.1f".format(ev.metrics.totalMs / 1000.0)}s)"
                         _state.update {
                             it.copy(
                                 recordings = saved,
                                 isSummarizing = false,
-                                aiStatusMessage = "Summarized locally (${"%.1f".format(ev.metrics.decodeTokPerSec)} tok/s)",
+                                lastRunDetails = details,
                             )
                         }
                     }
                     is StreamEvent.Error -> {
                         _state.update {
-                            it.copy(isSummarizing = false, aiStatusMessage = "LocalCore error: ${ev.message}")
+                            it.copy(
+                                isSummarizing = false,
+                                snackbarMessage = "Couldn't generate summary: ${ev.message}",
+                            )
                         }
                     }
                 }
@@ -247,10 +310,13 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
 
     fun generateSmartTitle() {
         val entry = _state.value.selectedRecording ?: return
-        if (entry.transcript.isBlank()) return
+        if (entry.transcript.isBlank()) {
+            _state.update { it.copy(snackbarMessage = "Transcribe the recording first to suggest a title.") }
+            return
+        }
         aiJob?.cancel()
         aiJob = viewModelScope.launch {
-            _state.update { it.copy(isSummarizing = true, aiStatusMessage = "Generating title offline…") }
+            _state.update { it.copy(isGeneratingTitle = true, snackbarMessage = "") }
             val prompt = listOf(
                 ChatMessage("system", "Generate a concise 3 to 6 word title for this voice recording transcript. Output only the title, no quotes or punctuation."),
                 ChatMessage("user", entry.transcript.take(1500)),
@@ -267,10 +333,21 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
                         if (clean.isNotBlank()) {
                             renameRecording(entry.id, clean)
                         }
-                        _state.update { it.copy(isSummarizing = false, aiStatusMessage = "Title updated offline") }
+                        _state.update {
+                            it.copy(
+                                isGeneratingTitle = false,
+                                snackbarMessage = if (clean.isNotBlank()) "Title updated" else "",
+                                lastRunDetails = "Title generated in ${"%.1f".format(ev.metrics.totalMs / 1000.0)}s",
+                            )
+                        }
                     }
                     is StreamEvent.Error -> {
-                        _state.update { it.copy(isSummarizing = false, aiStatusMessage = "Title error: ${ev.message}") }
+                        _state.update {
+                            it.copy(
+                                isGeneratingTitle = false,
+                                snackbarMessage = "Couldn't suggest title: ${ev.message}",
+                            )
+                        }
                     }
                 }
             }
@@ -283,7 +360,7 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
         if (!file.isFile) return
         aiJob?.cancel()
         aiJob = viewModelScope.launch {
-            _state.update { it.copy(isRetranscribing = true, aiStatusMessage = "Transcribing offline via LocalCore…") }
+            _state.update { it.copy(isRetranscribing = true, snackbarMessage = "") }
             val segs = mutableListOf<TranscriptionSegment>()
             localCore.transcribeAudioFile(file, useVad = true).collect { ev ->
                 when (ev) {
@@ -314,12 +391,17 @@ class RecorderViewModel(application: Application) : AndroidViewModel(application
                             it.copy(
                                 recordings = saved,
                                 isRetranscribing = false,
-                                aiStatusMessage = "Transcribed offline in ${"%.1f".format(ev.durationMs / 1000.0)}s",
+                                lastRunDetails = "Transcribed in ${"%.1f".format(ev.durationMs / 1000.0)}s (${ev.segments.size} segments)",
                             )
                         }
                     }
                     is TranscriptionEvent.Error -> {
-                        _state.update { it.copy(isRetranscribing = false, aiStatusMessage = "Speech error: ${ev.message}") }
+                        _state.update {
+                            it.copy(
+                                isRetranscribing = false,
+                                snackbarMessage = "Couldn't transcribe audio: ${ev.message}",
+                            )
+                        }
                     }
                 }
             }

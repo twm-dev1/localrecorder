@@ -10,13 +10,13 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -47,7 +48,10 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Forward10
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
@@ -56,25 +60,39 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,10 +101,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,12 +113,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.localcore.recorder.data.RecordingEntry
 import com.localcore.recorder.ui.InteractiveWaveformScrubber
 import com.localcore.recorder.ui.LiveWaveformCanvas
+import com.localcore.recorder.ui.LocalRecorderTheme
 import com.localcore.recorder.ui.MiniWaveformPreview
-import com.localcore.recorder.ui.PixelBlue
-import com.localcore.recorder.ui.PixelCoral
-import com.localcore.recorder.ui.PixelRed
+import com.localcore.recorder.ui.RecorderRed
 import com.localcore.recorder.ui.RecorderUiState
 import com.localcore.recorder.ui.RecorderViewModel
+import com.localcore.recorder.ui.recorderCoralColor
 import com.localcore.sdk.Capability
 import com.localcore.sdk.FeatureStatus
 import com.localcore.sdk.LocalCoreClient
@@ -112,24 +128,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val PixelBg = Color(0xFF121316)
-private val PixelSurface = Color(0xFF1E2025)
-private val PixelSurfaceAlt = Color(0xFF282B32)
-private val PixelBorder = Color(0xFF333740)
-private val PixelText = Color(0xFFE8EAED)
-private val PixelMuted = Color(0xFF9AA0A6)
-private val PixelGreen = Color(0xFF81C995)
-
-private val PixelRecorderColors = darkColorScheme(
-    primary = PixelCoral,
-    secondary = PixelBlue,
-    background = PixelBg,
-    surface = PixelSurface,
-    onPrimary = Color(0xFF280B09),
-    onBackground = PixelText,
-    onSurface = PixelText,
-)
-
 class MainActivity : ComponentActivity() {
     private val viewModel: RecorderViewModel by viewModels()
 
@@ -137,7 +135,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MaterialTheme(colorScheme = PixelRecorderColors) {
+            LocalRecorderTheme {
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 LocalRecorderApp(state = state, vm = viewModel)
             }
@@ -183,6 +181,7 @@ private fun LocalRecorderApp(state: RecorderUiState, vm: RecorderViewModel) {
             LiveRecordingScreen(state = state, vm = vm)
         }
         state.selectedRecording != null -> {
+            BackHandler { vm.closeDetail() }
             RecordingDetailScreen(
                 entry = state.selectedRecording!!,
                 state = state,
@@ -200,8 +199,9 @@ private fun LocalRecorderApp(state: RecorderUiState, vm: RecorderViewModel) {
 }
 
 // -----------------------------------------------------------------------------
-// 1. HOME SCREEN — Pixel Recorder Library + Search + Centered Red Record Button
+// 1. HOME SCREEN — Clean Pixel Recorder Library + Search + Centered Red Record Button
 // -----------------------------------------------------------------------------
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RecordingsHomeScreen(
     state: RecorderUiState,
@@ -209,9 +209,80 @@ private fun RecordingsHomeScreen(
     onStartRecord: () -> Unit,
 ) {
     val context = LocalContext.current
-    Scaffold(
-        containerColor = PixelBg,
-    ) { padding ->
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var dismissedSetupPrompt by rememberSaveable { mutableStateOf(false) }
+    val coral = recorderCoralColor()
+
+    fun openLocalCoreSetup(cap: Capability) {
+        runCatching { context.startActivity(LocalCoreClient.createSetupIntent(cap)) }
+            .onFailure {
+                Toast.makeText(context, "Install LocalCore to manage on-device models", Toast.LENGTH_LONG).show()
+            }
+    }
+
+    if (showSettingsSheet) {
+        ModalBottomSheet(onDismissRequest = { showSettingsSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp),
+            ) {
+                Text(
+                    "Recorder",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+
+                ListItem(
+                    headlineContent = { Text("Transcription") },
+                    supportingContent = {
+                        Text(if (state.speechStatus == FeatureStatus.AVAILABLE) "Ready" else "Set up speech model in LocalCore")
+                    },
+                    leadingContent = { Icon(Icons.Outlined.Mic, contentDescription = null) },
+                    trailingContent = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable {
+                        showSettingsSheet = false
+                        openLocalCoreSetup(Capability.SPEECH)
+                    },
+                )
+                ListItem(
+                    headlineContent = { Text("Summaries & titles") },
+                    supportingContent = {
+                        Text(if (state.textStatus == FeatureStatus.AVAILABLE) "Ready" else "Set up text model in LocalCore")
+                    },
+                    leadingContent = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
+                    trailingContent = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable {
+                        showSettingsSheet = false
+                        openLocalCoreSetup(Capability.TEXT)
+                    },
+                )
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
+                ListItem(
+                    headlineContent = { Text("Storage") },
+                    supportingContent = {
+                        val count = state.recordings.size
+                        val label = if (count == 1) "1 recording" else "$count recordings"
+                        Text("$label • ${formatBytes(state.totalStorageBytes)}")
+                    },
+                    leadingContent = { Icon(Icons.Outlined.Storage, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+                ListItem(
+                    headlineContent = { Text("On-device privacy") },
+                    supportingContent = { Text("No network permission. Audio and transcripts never leave your phone.") },
+                    leadingContent = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+            }
+        }
+    }
+
+    Scaffold { padding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -226,68 +297,120 @@ private fun RecordingsHomeScreen(
                 item {
                     Surface(
                         shape = RoundedCornerShape(28.dp),
-                        color = PixelSurfaceAlt,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                         ) {
-                            Icon(Icons.Outlined.Search, contentDescription = null, tint = PixelMuted)
+                            Icon(
+                                Icons.Outlined.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             OutlinedTextField(
                                 value = state.searchQuery,
                                 onValueChange = { vm.updateSearch(it) },
-                                placeholder = { Text("Search recordings & transcripts", color = PixelMuted, fontSize = 14.sp) },
+                                placeholder = {
+                                    Text(
+                                        "Search recordings",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = Color.Transparent,
                                     unfocusedBorderColor = Color.Transparent,
-                                    focusedTextColor = PixelText,
-                                    unfocusedTextColor = PixelText,
                                 ),
                             )
                             if (state.searchQuery.isNotEmpty()) {
                                 IconButton(onClick = { vm.updateSearch("") }) {
-                                    Icon(Icons.Outlined.Close, contentDescription = "Clear", tint = PixelMuted)
+                                    Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                                }
+                            } else {
+                                IconButton(onClick = { showSettingsSheet = true }) {
+                                    Icon(
+                                        Icons.Outlined.Tune,
+                                        contentDescription = "Recorder settings",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                             }
                         }
                     }
                 }
 
-                // LocalCore Offline AI Status Banner
-                item {
-                    LocalCoreStatusPill(
-                        speechStatus = state.speechStatus,
-                        textStatus = state.textStatus,
-                        onOpenSetup = { cap ->
-                            runCatching { context.startActivity(LocalCoreClient.createSetupIntent(cap)) }
-                                .onFailure {
-                                    Toast.makeText(context, "Install LocalCore first to enable offline AI", Toast.LENGTH_LONG).show()
+                // Only show a calm setup card when speech transcription isn't set up yet
+                if (state.statusChecked && state.speechStatus != FeatureStatus.AVAILABLE && !dismissedSetupPrompt) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Set up live transcription",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                    Text(
+                                        "Download a speech model in LocalCore to transcribe recordings.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                    )
                                 }
-                        },
-                    )
+                                TextButton(onClick = { openLocalCoreSetup(Capability.SPEECH) }) {
+                                    Text("Set up")
+                                }
+                                IconButton(onClick = { dismissedSetupPrompt = true }) {
+                                    Icon(
+                                        Icons.Outlined.Close,
+                                        contentDescription = "Dismiss",
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
-                // Section Title
-                item {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = "Recorder",
-                            color = PixelText,
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = "${state.recordings.size} saved • Offline",
-                            color = PixelMuted,
-                            fontSize = 12.sp,
-                        )
+                // Clean header & optional Starred filter when starred items exist
+                if (state.recordings.isNotEmpty()) {
+                    item {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "Recordings",
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (state.hasAnyStarred) {
+                                FilterChip(
+                                    selected = state.starredOnly,
+                                    onClick = { vm.setStarredOnly(!state.starredOnly) },
+                                    label = { Text("Starred") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (state.starredOnly) Icons.Outlined.Star else Icons.Outlined.StarOutline,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -297,28 +420,30 @@ private fun RecordingsHomeScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 64.dp),
+                                .padding(top = 84.dp, start = 24.dp, end = 24.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(
                                     Icons.Outlined.GraphicEq,
                                     contentDescription = null,
-                                    tint = PixelCoral.copy(alpha = 0.55f),
+                                    tint = coral.copy(alpha = 0.65f),
                                     modifier = Modifier.size(56.dp),
                                 )
-                                Spacer(Modifier.height(14.dp))
+                                Spacer(Modifier.height(16.dp))
                                 Text(
-                                    text = if (state.searchQuery.isNotBlank()) "No matching recordings" else "Tap the red button to record",
-                                    color = PixelText,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    text = if (state.searchQuery.isNotBlank()) "No matching recordings" else "Tap the record button to start",
+                                    style = MaterialTheme.typography.titleMedium,
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "100% offline • Zero network permission • Powered by LocalCore",
-                                    color = PixelMuted,
-                                    fontSize = 12.sp,
+                                    text = if (state.searchQuery.isNotBlank()) {
+                                        "Try searching by title or words spoken."
+                                    } else {
+                                        "Your recordings and transcripts stay on this device."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
@@ -327,6 +452,7 @@ private fun RecordingsHomeScreen(
                     items(list, key = { it.id }) { entry ->
                         RecordingListCard(
                             entry = entry,
+                            coralColor = coral,
                             onClick = { vm.openRecording(entry.id) },
                             onToggleStar = { vm.toggleStar(entry.id) },
                         )
@@ -342,9 +468,9 @@ private fun RecordingsHomeScreen(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = PixelRed,
-                    shadowElevation = 8.dp,
-                    border = BorderStroke(4.dp, PixelCoral.copy(alpha = 0.35f)),
+                    color = RecorderRed,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(4.dp, coral.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .size(74.dp)
                         .clickable { onStartRecord() },
@@ -352,7 +478,7 @@ private fun RecordingsHomeScreen(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Outlined.Mic,
-                            contentDescription = "Start Recording",
+                            contentDescription = "Start recording",
                             tint = Color.White,
                             modifier = Modifier.size(32.dp),
                         )
@@ -364,61 +490,9 @@ private fun RecordingsHomeScreen(
 }
 
 @Composable
-private fun LocalCoreStatusPill(
-    speechStatus: FeatureStatus,
-    textStatus: FeatureStatus,
-    onOpenSetup: (Capability) -> Unit,
-) {
-    val speechReady = speechStatus == FeatureStatus.AVAILABLE
-    val textReady = textStatus == FeatureStatus.AVAILABLE
-    val allReady = speechReady && textReady
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = PixelSurface,
-        border = BorderStroke(1.dp, if (allReady) PixelGreen.copy(alpha = 0.35f) else PixelBorder),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(if (allReady) PixelGreen else PixelCoral),
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (allReady) "LocalCore Offline AI Ready" else "LocalCore Setup Needed",
-                    color = PixelText,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text(
-                    text = "Speech: ${speechStatus.name} • Summary LLM: ${textStatus.name}",
-                    color = PixelMuted,
-                    fontSize = 11.sp,
-                )
-            }
-            if (!speechReady) {
-                TextButton(onClick = { onOpenSetup(Capability.SPEECH) }) {
-                    Text("Setup Speech", color = PixelBlue, fontSize = 12.sp)
-                }
-            } else if (!textReady) {
-                TextButton(onClick = { onOpenSetup(Capability.TEXT) }) {
-                    Text("Setup LLM", color = PixelBlue, fontSize = 12.sp)
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun RecordingListCard(
     entry: RecordingEntry,
+    coralColor: Color,
     onClick: () -> Unit,
     onToggleStar: () -> Unit,
 ) {
@@ -427,7 +501,7 @@ private fun RecordingListCard(
     }
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = PixelSurface,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onClick() },
@@ -437,24 +511,22 @@ private fun RecordingListCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = entry.title,
-                        color = PixelText,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = "$dateStr  •  ${RecordingEntry.formatDuration(entry.durationMs)}",
-                        color = PixelMuted,
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = onToggleStar, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onToggleStar, modifier = Modifier.size(36.dp)) {
                     Icon(
                         imageVector = if (entry.isStarred) Icons.Outlined.Star else Icons.Outlined.StarOutline,
-                        contentDescription = "Star",
-                        tint = if (entry.isStarred) PixelCoral else PixelMuted,
+                        contentDescription = if (entry.isStarred) "Remove star" else "Star",
+                        tint = if (entry.isStarred) coralColor else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -473,24 +545,11 @@ private fun RecordingListCard(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = preview,
-                    color = PixelMuted,
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    lineHeight = 18.sp,
                 )
-            }
-
-            if (entry.transcript.isNotBlank() || entry.summary.isNotBlank()) {
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (entry.transcript.isNotBlank()) {
-                        SmallTag("Transcript", PixelBlue)
-                    }
-                    if (entry.summary.isNotBlank()) {
-                        SmallTag("AI Summary", PixelGreen)
-                    }
-                }
             }
         }
     }
@@ -499,12 +558,14 @@ private fun RecordingListCard(
 // -----------------------------------------------------------------------------
 // 2. LIVE RECORDING SCREEN — Pixel Recorder Audio | Transcript + Scrolling Bars
 // -----------------------------------------------------------------------------
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LiveRecordingScreen(state: RecorderUiState, vm: RecorderViewModel) {
     var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Audio, 1 = Transcript
     val live = state.live
+    val coral = recorderCoralColor()
 
-    Scaffold(containerColor = PixelBg) { padding ->
+    Scaffold { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -512,36 +573,47 @@ private fun LiveRecordingScreen(state: RecorderUiState, vm: RecorderViewModel) {
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Pixel Recorder Top Segmented Toggle: Audio | Transcript
-            SegmentedPillBar(
-                tabs = listOf("Audio", "Transcript"),
-                selectedIndex = activeTab,
-                onSelect = { activeTab = it },
-            )
+            SingleChoiceSegmentedButtonRow {
+                SegmentedButton(
+                    selected = activeTab == 0,
+                    onClick = { activeTab = 0 },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    label = { Text("Audio") },
+                )
+                SegmentedButton(
+                    selected = activeTab == 1,
+                    onClick = { activeTab = 1 },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    label = { Text("Transcript") },
+                )
+            }
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(28.dp))
 
-            // Big crisp Pixel Recorder timer
             val mins = (live.elapsedMs / 1000L) / 60L
             val secs = (live.elapsedMs / 1000L) % 60L
             val tenths = (live.elapsedMs % 1000L) / 100L
             Text(
                 text = "%02d:%02d.%d".format(mins, secs, tenths),
-                color = PixelText,
-                fontSize = 44.sp,
-                fontWeight = FontWeight.Light,
-                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.displayMedium.copy(
+                    fontWeight = FontWeight.Light,
+                    fontFeatureSettings = "tnum",
+                ),
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = live.statusNote.ifBlank { if (live.isPaused) "Paused" else "Recording offline" },
-                color = if (live.isPaused) PixelMuted else PixelCoral,
-                fontSize = 13.sp,
+                text = when {
+                    live.isFinalizing -> "Saving…"
+                    live.isPaused -> "Paused"
+                    live.statusNote.isNotBlank() -> live.statusNote
+                    else -> "Recording"
+                },
+                style = MaterialTheme.typography.labelLarge,
+                color = if (live.isPaused || live.isFinalizing) MaterialTheme.colorScheme.onSurfaceVariant else coral,
             )
 
             Spacer(Modifier.height(24.dp))
 
-            // Main Stage: Live Coral Waveform OR Live Streaming Transcript
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -550,9 +622,9 @@ private fun LiveRecordingScreen(state: RecorderUiState, vm: RecorderViewModel) {
             ) {
                 if (live.isFinalizing) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = PixelCoral)
+                        CircularProgressIndicator(color = coral)
                         Spacer(Modifier.height(14.dp))
-                        Text("Finalizing offline transcript…", color = PixelText, fontSize = 14.sp)
+                        Text("Saving recording…", style = MaterialTheme.typography.bodyMedium)
                     }
                 } else if (activeTab == 0) {
                     LiveWaveformCanvas(
@@ -565,20 +637,29 @@ private fun LiveRecordingScreen(state: RecorderUiState, vm: RecorderViewModel) {
                 } else {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = PixelSurface,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
-                                .padding(18.dp),
+                                .padding(20.dp),
                         ) {
                             Text(
-                                text = live.liveTranscript.ifBlank { "Speak clearly—live offline transcript appears here via LocalCore…" },
-                                color = if (live.liveTranscript.isBlank()) PixelMuted else PixelText,
-                                fontSize = 17.sp,
-                                lineHeight = 26.sp,
+                                text = live.liveTranscript.ifBlank {
+                                    if (live.statusNote == "Audio only") {
+                                        "Live transcription isn't set up. Your audio is still being recorded."
+                                    } else {
+                                        "Start speaking to see a live transcript…"
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 26.sp),
+                                color = if (live.liveTranscript.isBlank()) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
                             )
                         }
                     }
@@ -587,7 +668,6 @@ private fun LiveRecordingScreen(state: RecorderUiState, vm: RecorderViewModel) {
 
             Spacer(Modifier.height(20.dp))
 
-            // Pixel Recorder Bottom Transport Dock: Cancel • Pause/Resume • Save
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -599,19 +679,17 @@ private fun LiveRecordingScreen(state: RecorderUiState, vm: RecorderViewModel) {
                     onClick = { vm.cancelRecording() },
                     enabled = !live.isFinalizing,
                     shape = RoundedCornerShape(24.dp),
-                    border = BorderStroke(1.dp, PixelBorder),
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
                 ) {
-                    Icon(Icons.Outlined.DeleteOutline, null, tint = PixelMuted, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Delete", color = PixelMuted, fontSize = 14.sp)
+                    Text("Delete")
                 }
 
-                // Pause / Resume center pill
                 Surface(
                     shape = CircleShape,
-                    color = if (live.isPaused) PixelRed else PixelSurfaceAlt,
-                    border = BorderStroke(2.dp, PixelCoral),
+                    color = if (live.isPaused) RecorderRed else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(2.dp, coral),
                     modifier = Modifier
                         .size(72.dp)
                         .clickable(enabled = !live.isFinalizing) { vm.togglePauseRecording() },
@@ -620,7 +698,7 @@ private fun LiveRecordingScreen(state: RecorderUiState, vm: RecorderViewModel) {
                         Icon(
                             imageVector = if (live.isPaused) Icons.Outlined.Mic else Icons.Outlined.Pause,
                             contentDescription = if (live.isPaused) "Resume" else "Pause",
-                            tint = if (live.isPaused) Color.White else PixelCoral,
+                            tint = if (live.isPaused) Color.White else coral,
                             modifier = Modifier.size(30.dp),
                         )
                     }
@@ -630,12 +708,11 @@ private fun LiveRecordingScreen(state: RecorderUiState, vm: RecorderViewModel) {
                     onClick = { vm.saveRecording() },
                     enabled = !live.isFinalizing,
                     shape = RoundedCornerShape(24.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = PixelBlue, contentColor = Color(0xFF062E6F)),
                     contentPadding = PaddingValues(horizontal = 22.dp, vertical = 14.dp),
                 ) {
-                    Icon(Icons.Outlined.Check, null, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Save", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text("Save")
                 }
             }
         }
@@ -643,8 +720,9 @@ private fun LiveRecordingScreen(state: RecorderUiState, vm: RecorderViewModel) {
 }
 
 // -----------------------------------------------------------------------------
-// 3. DETAIL & PLAYBACK SCREEN — Audio Scrubber | Synced Transcript | AI Summary
+// 3. DETAIL & PLAYBACK SCREEN — Audio Scrubber | Synced Transcript | Summary
 // -----------------------------------------------------------------------------
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RecordingDetailScreen(
     entry: RecordingEntry,
@@ -652,46 +730,74 @@ private fun RecordingDetailScreen(
     vm: RecorderViewModel,
 ) {
     val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coral = recorderCoralColor()
+
     var detailTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Audio, 1 = Transcript, 2 = Summary
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameDraft by remember(entry.id, entry.title) { mutableStateOf(entry.title) }
     var showShareDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showDetailsSheet by remember { mutableStateOf(false) }
     var selectedSummaryStyle by remember { mutableStateOf(SummaryStyle.THREE_BULLETS) }
 
     val pb = state.playback
     val durationMs = pb.durationMs.coerceAtLeast(entry.durationMs).coerceAtLeast(1L)
     val progress = (pb.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
 
+    LaunchedEffect(state.snackbarMessage) {
+        if (state.snackbarMessage.isNotBlank()) {
+            snackbarHostState.showSnackbar(state.snackbarMessage)
+            vm.clearSnackbar()
+        }
+    }
+
     if (showRenameDialog) {
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
-            containerColor = PixelSurface,
-            title = { Text("Rename Recording", color = PixelText) },
+            title = { Text("Rename recording") },
             text = {
                 OutlinedTextField(
                     value = renameDraft,
                     onValueChange = { renameDraft = it },
                     singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = PixelBlue,
-                        unfocusedBorderColor = PixelBorder,
-                        focusedTextColor = PixelText,
-                        unfocusedTextColor = PixelText,
-                    ),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    vm.renameRecording(entry.id, renameDraft)
-                    showRenameDialog = false
-                }) {
-                    Text("Save", color = PixelBlue)
+                TextButton(
+                    onClick = {
+                        vm.renameRecording(entry.id, renameDraft)
+                        showRenameDialog = false
+                    },
+                ) {
+                    Text("Save")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) {
-                    Text("Cancel", color = PixelMuted)
+                TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete recording?") },
+            text = { Text("This will permanently delete \"${entry.title}\" and its transcript from your device.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        vm.deleteRecording(entry.id)
+                    },
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
                 }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
             },
         )
     }
@@ -699,8 +805,7 @@ private fun RecordingDetailScreen(
     if (showShareDialog) {
         AlertDialog(
             onDismissRequest = { showShareDialog = false },
-            containerColor = PixelSurface,
-            title = { Text("Export / Share", color = PixelText) },
+            title = { Text("Share") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
@@ -709,9 +814,8 @@ private fun RecordingDetailScreen(
                             shareText(context, entry.title, entry.toExportMarkdown())
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        border = BorderStroke(1.dp, PixelBorder),
                     ) {
-                        Text("Share Summary & Transcript (Markdown)", color = PixelText)
+                        Text("Transcript & summary (text)")
                     }
                     OutlinedButton(
                         onClick = {
@@ -719,96 +823,169 @@ private fun RecordingDetailScreen(
                             shareAudioFile(context, entry)
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        border = BorderStroke(1.dp, PixelBorder),
                     ) {
-                        Text("Share Audio File (.wav)", color = PixelText)
+                        Text("Audio file (.wav)")
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showShareDialog = false }) {
-                    Text("Close", color = PixelMuted)
-                }
+                TextButton(onClick = { showShareDialog = false }) { Text("Close") }
             },
         )
     }
 
-    Scaffold(containerColor = PixelBg) { padding ->
+    if (showDetailsSheet) {
+        val audioFile = remember(entry.audioPath) { File(entry.audioPath) }
+        val fileSize = remember(entry.audioPath) { if (audioFile.isFile) formatBytes(audioFile.length()) else "Unknown" }
+        val wordCount = remember(entry.transcript) {
+            entry.transcript.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+        }
+        val recordedAt = remember(entry.createdAtMs) {
+            SimpleDateFormat("MMM d, yyyy • HH:mm", Locale.US).format(Date(entry.createdAtMs))
+        }
+        ModalBottomSheet(onDismissRequest = { showDetailsSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Recording details", style = MaterialTheme.typography.headlineSmall)
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                InfoRow("Recorded", recordedAt)
+                InfoRow("Duration", RecordingEntry.formatDuration(durationMs))
+                InfoRow("Audio size", fileSize)
+                InfoRow("Format", "16 kHz Mono WAV")
+                InfoRow("Transcript words", "$wordCount")
+                if (state.lastRunDetails.isNotBlank()) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    InfoRow("Last processing", state.lastRunDetails)
+                }
+            }
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            // Top App Bar
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-            ) {
-                IconButton(onClick = { vm.closeDetail() }) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = PixelText)
-                }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { showRenameDialog = true },
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = { vm.closeDetail() }) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                title = {
+                    Column(modifier = Modifier.clickable { showRenameDialog = true }) {
                         Text(
                             text = entry.title,
-                            color = PixelText,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
                         )
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Outlined.Edit, contentDescription = "Rename", tint = PixelMuted, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = SimpleDateFormat("MMM d, yyyy • HH:mm", Locale.US).format(Date(entry.createdAtMs)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                    Text(
-                        text = SimpleDateFormat("MMM d, yyyy • HH:mm", Locale.US).format(Date(entry.createdAtMs)),
-                        color = PixelMuted,
-                        fontSize = 12.sp,
-                    )
-                }
-                if (entry.transcript.isNotBlank()) {
-                    IconButton(
-                        onClick = { vm.generateSmartTitle() },
-                        enabled = !state.isSummarizing,
-                    ) {
-                        Icon(Icons.Outlined.AutoAwesome, contentDescription = "Auto-title", tint = PixelBlue)
+                },
+                actions = {
+                    IconButton(onClick = { showShareDialog = true }) {
+                        Icon(Icons.Outlined.Share, contentDescription = "Share")
                     }
-                }
-                IconButton(onClick = { showShareDialog = true }) {
-                    Icon(Icons.Outlined.Share, contentDescription = "Share", tint = PixelText)
-                }
-                IconButton(onClick = { vm.deleteRecording(entry.id) }) {
-                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = PixelCoral)
-                }
-            }
+                    Box {
+                        IconButton(onClick = { showOverflowMenu = true }) {
+                            Icon(Icons.Outlined.MoreVert, contentDescription = "More options")
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showRenameDialog = true
+                                },
+                            )
+                            if (entry.transcript.isNotBlank()) {
+                                DropdownMenuItem(
+                                    text = { Text("Suggest title") },
+                                    leadingIcon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
+                                    enabled = !state.isBusyWithAi,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        vm.generateSmartTitle()
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Re-transcribe") },
+                                leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
+                                enabled = !state.isBusyWithAi,
+                                onClick = {
+                                    showOverflowMenu = false
+                                    vm.retranscribeSelected()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Details") },
+                                leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showDetailsSheet = true
+                                },
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Outlined.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showDeleteConfirm = true
+                                },
+                            )
+                        }
+                    }
+                },
+            )
 
-            // Segmented Pill Tabs: Audio | Transcript | Summary
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                SegmentedPillBar(
-                    tabs = listOf("Audio", "Transcript", "Summary"),
-                    selectedIndex = detailTab,
-                    onSelect = { detailTab = it },
-                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    listOf("Audio", "Transcript", "Summary").forEachIndexed { idx, label ->
+                        SegmentedButton(
+                            selected = detailTab == idx,
+                            onClick = { detailTab = idx },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = 3),
+                            label = { Text(label) },
+                        )
+                    }
+                }
             }
 
-            if (state.aiStatusMessage.isNotBlank()) {
-                Text(
-                    text = state.aiStatusMessage,
-                    color = PixelBlue,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            if (state.isBusyWithAi) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
 
@@ -821,7 +998,6 @@ private fun RecordingDetailScreen(
             ) {
                 when (detailTab) {
                     0 -> {
-                        // AUDIO SCRUBBER VIEW
                         Column(
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.Center,
@@ -839,30 +1015,37 @@ private fun RecordingDetailScreen(
                             ) {
                                 Text(
                                     RecordingEntry.formatDuration(pb.positionMs),
-                                    color = PixelBlue,
-                                    fontSize = 13.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.primary,
                                 )
                                 Text(
                                     RecordingEntry.formatDuration(durationMs),
-                                    color = PixelMuted,
-                                    fontSize = 13.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Spacer(Modifier.height(18.dp))
+                            Spacer(Modifier.height(20.dp))
                             if (entry.summary.isNotBlank()) {
                                 Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = PixelSurface,
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable { detailTab = 2 },
                                 ) {
-                                    Column(modifier = Modifier.padding(14.dp)) {
-                                        Text("AI SUMMARY", color = PixelGreen, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                                    Column(modifier = Modifier.padding(16.dp)) {
+                                        Text(
+                                            "Summary",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
                                         Spacer(Modifier.height(4.dp))
-                                        Text(entry.summary, color = PixelText, fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            entry.summary,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 4,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
                                 }
                             }
@@ -870,97 +1053,80 @@ private fun RecordingDetailScreen(
                     }
 
                     1 -> {
-                        // SYNCED TRANSCRIPT VIEW (Tap any segment to seek playback!)
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 6.dp),
+                        if (entry.segments.isNotEmpty()) {
+                            LazyColumn(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(vertical = 12.dp),
                             ) {
-                                Text(
-                                    text = if (entry.segments.isNotEmpty()) "Tap any line to jump audio" else "Offline Transcript",
-                                    color = PixelMuted,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedButton(
-                                    onClick = { vm.retranscribeSelected() },
-                                    enabled = !state.isRetranscribing,
-                                    border = BorderStroke(1.dp, PixelBorder),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                ) {
-                                    Icon(Icons.Outlined.Refresh, null, tint = PixelBlue, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(if (state.isRetranscribing) "Transcribing…" else "Re-transcribe", color = PixelBlue, fontSize = 12.sp)
-                                }
-                            }
-
-                            if (entry.segments.isNotEmpty()) {
-                                LazyColumn(
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    contentPadding = PaddingValues(bottom = 16.dp),
-                                ) {
-                                    items(entry.segments) { seg ->
-                                        val isCurrent = pb.positionMs in seg.startMs..seg.endMs.coerceAtLeast(seg.startMs + 500L)
-                                        Surface(
-                                            shape = RoundedCornerShape(14.dp),
-                                            color = if (isCurrent) PixelBlue.copy(alpha = 0.16f) else PixelSurface,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { vm.seekAndPlaySegment(seg.startMs) },
+                                items(entry.segments) { seg ->
+                                    val isCurrent = pb.positionMs in seg.startMs..seg.endMs.coerceAtLeast(seg.startMs + 500L)
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = if (isCurrent) {
+                                            MaterialTheme.colorScheme.secondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerLow
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { vm.seekAndPlaySegment(seg.startMs) },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalAlignment = Alignment.Top,
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(12.dp),
-                                                verticalAlignment = Alignment.Top,
-                                            ) {
-                                                Text(
-                                                    text = RecordingEntry.formatDuration(seg.startMs),
-                                                    color = if (isCurrent) PixelBlue else PixelCoral,
-                                                    fontSize = 12.sp,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.width(52.dp),
-                                                )
-                                                Text(
-                                                    text = seg.text,
-                                                    color = PixelText,
-                                                    fontSize = 15.sp,
-                                                    lineHeight = 22.sp,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                            }
+                                            Text(
+                                                text = RecordingEntry.formatDuration(seg.startMs),
+                                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                                color = if (isCurrent) MaterialTheme.colorScheme.onSecondaryContainer else coral,
+                                                modifier = Modifier
+                                                    .width(52.dp)
+                                                    .padding(top = 2.dp),
+                                            )
+                                            Text(
+                                                text = seg.text,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = if (isCurrent) {
+                                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                                modifier = Modifier.weight(1f),
+                                            )
                                         }
                                     }
                                 }
-                            } else if (entry.transcript.isNotBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = PixelSurface,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
+                            }
+                        } else if (entry.transcript.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                            ) {
+                                Text(
+                                    text = entry.transcript,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(18.dp),
+                                )
+                            }
+                        } else {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(
-                                        text = entry.transcript,
-                                        color = PixelText,
-                                        fontSize = 15.sp,
-                                        lineHeight = 23.sp,
-                                        modifier = Modifier
-                                            .verticalScroll(rememberScrollState())
-                                            .padding(16.dp),
+                                        "No transcript yet",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                }
-                            } else {
-                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text("No transcript yet", color = PixelMuted, fontSize = 15.sp)
-                                        Spacer(Modifier.height(10.dp))
-                                        Button(
-                                            onClick = { vm.retranscribeSelected() },
-                                            enabled = !state.isRetranscribing,
-                                            colors = ButtonDefaults.buttonColors(containerColor = PixelBlue, contentColor = Color(0xFF062E6F)),
-                                        ) {
-                                            Text("Transcribe Offline with LocalCore")
-                                        }
+                                    Spacer(Modifier.height(12.dp))
+                                    FilledTonalButton(
+                                        onClick = { vm.retranscribeSelected() },
+                                        enabled = !state.isBusyWithAi,
+                                    ) {
+                                        Text("Transcribe")
                                     }
                                 }
                             }
@@ -968,49 +1134,53 @@ private fun RecordingDetailScreen(
                     }
 
                     else -> {
-                        // PIXEL AI SUMMARY VIEW
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
-                                .padding(vertical = 8.dp),
+                                .padding(vertical = 12.dp),
                         ) {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                             ) {
                                 SummaryStyle.entries.forEach { st ->
                                     FilterChip(
                                         selected = selectedSummaryStyle == st,
                                         onClick = { selectedSummaryStyle = st },
-                                        label = { Text(st.wireName.replace('_', ' '), fontSize = 12.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = PixelBlue.copy(alpha = 0.2f),
-                                            selectedLabelColor = PixelBlue,
-                                        ),
+                                        label = { Text(summaryStyleLabel(st)) },
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(10.dp))
-                            Button(
+                            Spacer(Modifier.height(12.dp))
+                            FilledTonalButton(
                                 onClick = { vm.summarizeSelected(selectedSummaryStyle) },
-                                enabled = !state.isSummarizing && entry.transcript.isNotBlank(),
-                                colors = ButtonDefaults.buttonColors(containerColor = PixelBlue, contentColor = Color(0xFF062E6F)),
-                                shape = RoundedCornerShape(20.dp),
+                                enabled = !state.isBusyWithAi && entry.transcript.isNotBlank(),
                             ) {
-                                Icon(Icons.Outlined.AutoAwesome, null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text(if (state.isSummarizing) "Summarizing…" else "Summarize Offline with LocalCore")
+                                Text(
+                                    when {
+                                        state.isSummarizing -> "Summarizing…"
+                                        entry.summary.isNotBlank() -> "Regenerate summary"
+                                        else -> "Summarize"
+                                    },
+                                )
                             }
                             Spacer(Modifier.height(14.dp))
                             Surface(
                                 shape = RoundedCornerShape(20.dp),
-                                color = PixelSurface,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Column(modifier = Modifier.padding(16.dp)) {
+                                Column(modifier = Modifier.padding(18.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text("SUMMARY", color = PixelGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp, modifier = Modifier.weight(1f))
+                                        Text(
+                                            "Summary",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.weight(1f),
+                                        )
                                         if (entry.summary.isNotBlank()) {
                                             IconButton(
                                                 onClick = {
@@ -1018,18 +1188,21 @@ private fun RecordingDetailScreen(
                                                     cm.setPrimaryClip(ClipData.newPlainText("Summary", entry.summary))
                                                     Toast.makeText(context, "Summary copied", Toast.LENGTH_SHORT).show()
                                                 },
-                                                modifier = Modifier.size(30.dp),
+                                                modifier = Modifier.size(32.dp),
                                             ) {
-                                                Icon(Icons.Outlined.ContentCopy, null, tint = PixelMuted, modifier = Modifier.size(16.dp))
+                                                Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy summary", modifier = Modifier.size(18.dp))
                                             }
                                         }
                                     }
-                                    Spacer(Modifier.height(6.dp))
+                                    Spacer(Modifier.height(8.dp))
                                     Text(
-                                        text = entry.summary.ifBlank { "Tap Summarize above to generate key takeaways locally on your Pixel via LocalCore." },
-                                        color = if (entry.summary.isBlank()) PixelMuted else PixelText,
-                                        fontSize = 15.sp,
-                                        lineHeight = 23.sp,
+                                        text = entry.summary.ifBlank { "Generate a concise summary of this recording." },
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = if (entry.summary.isBlank()) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
                                     )
                                 }
                             }
@@ -1038,9 +1211,12 @@ private fun RecordingDetailScreen(
                 }
             }
 
-            // Pixel Recorder Persistent Playback Dock
-            HorizontalDivider(color = PixelBorder)
-            Surface(color = PixelSurface, modifier = Modifier.fillMaxWidth()) {
+            // Persistent Playback Dock
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1049,14 +1225,17 @@ private fun RecordingDetailScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TextButton(onClick = { vm.cycleSpeed() }) {
-                        Text("${pb.speed}x", color = PixelText, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+                        Text(
+                            "${pb.speed}x",
+                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        )
                     }
                     IconButton(onClick = { vm.skipBy(-5_000L) }) {
-                        Icon(Icons.Outlined.Replay5, contentDescription = "-5s", tint = PixelText, modifier = Modifier.size(26.dp))
+                        Icon(Icons.Outlined.Replay5, contentDescription = "Back 5 seconds", modifier = Modifier.size(26.dp))
                     }
                     Surface(
                         shape = CircleShape,
-                        color = PixelCoral,
+                        color = coral,
                         modifier = Modifier
                             .size(58.dp)
                             .clickable { vm.togglePlayPause() },
@@ -1065,13 +1244,13 @@ private fun RecordingDetailScreen(
                             Icon(
                                 imageVector = if (pb.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
                                 contentDescription = if (pb.isPlaying) "Pause" else "Play",
-                                tint = Color(0xFF280B09),
+                                tint = Color.White,
                                 modifier = Modifier.size(30.dp),
                             )
                         }
                     }
                     IconButton(onClick = { vm.skipBy(10_000L) }) {
-                        Icon(Icons.Outlined.Forward10, contentDescription = "+10s", tint = PixelText, modifier = Modifier.size(26.dp))
+                        Icon(Icons.Outlined.Forward10, contentDescription = "Forward 10 seconds", modifier = Modifier.size(26.dp))
                     }
                     IconButton(
                         onClick = {
@@ -1083,7 +1262,7 @@ private fun RecordingDetailScreen(
                             }
                         },
                     ) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy", tint = PixelMuted, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy transcript", modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -1092,50 +1271,38 @@ private fun RecordingDetailScreen(
 }
 
 @Composable
-private fun SegmentedPillBar(
-    tabs: List<String>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = PixelSurfaceAlt,
-    ) {
-        Row(modifier = Modifier.padding(4.dp)) {
-            tabs.forEachIndexed { idx, label ->
-                val selected = idx == selectedIndex
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = if (selected) PixelBlue.copy(alpha = 0.24f) else Color.Transparent,
-                    modifier = Modifier.clickable { onSelect(idx) },
-                ) {
-                    Text(
-                        text = label,
-                        color = if (selected) PixelBlue else PixelMuted,
-                        fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SmallTag(label: String, color: Color) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = color.copy(alpha = 0.14f),
+private fun InfoRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
             text = label,
-            color = color,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(0.4f),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(0.6f),
         )
     }
+}
+
+private fun summaryStyleLabel(style: SummaryStyle): String = when (style) {
+    SummaryStyle.THREE_BULLETS -> "Key points"
+    SummaryStyle.ACTION_ITEMS -> "Action items"
+    SummaryStyle.PARAGRAPH -> "Paragraph"
+    SummaryStyle.ONE_BULLET -> "One-liner"
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1_000_000_000L -> "%.2f GB".format(bytes / 1_000_000_000.0)
+    bytes >= 1_000_000L -> "%.1f MB".format(bytes / 1_000_000.0)
+    bytes >= 1_000L -> "%.0f KB".format(bytes / 1_000.0)
+    else -> "$bytes B"
 }
 
 private fun shareText(context: Context, title: String, content: String) {

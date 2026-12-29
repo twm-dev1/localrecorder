@@ -89,8 +89,8 @@ class RecordingForegroundService : Service() {
             }
             ACTION_RESUME -> {
                 isPausedFlag.set(false)
-                _state.update { it.copy(isPaused = false, statusNote = "Listening…") }
-                updateNotification("Recording offline…")
+                _state.update { it.copy(isPaused = false, statusNote = "") }
+                updateNotification("Recording")
             }
             ACTION_SAVE -> finishRecordingSession(save = true)
             ACTION_CANCEL -> finishRecordingSession(save = false)
@@ -119,10 +119,10 @@ class RecordingForegroundService : Service() {
             liveWaveform = emptyList(),
             liveTranscript = "",
             liveSegments = emptyList(),
-            statusNote = "Connecting to LocalCore…",
+            statusNote = "",
         )
 
-        val notification = buildNotification("Recording offline…")
+        val notification = buildNotification("Recording")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else {
@@ -134,7 +134,7 @@ class RecordingForegroundService : Service() {
             val sid = runCatching {
                 localCoreClient.startLiveTranscription(
                     onPartial = { partial ->
-                        _state.update { it.copy(liveTranscript = partial, localCoreConnected = true, statusNote = "Live offline transcript") }
+                        _state.update { it.copy(liveTranscript = partial, localCoreConnected = true, statusNote = "") }
                     },
                     onSegment = { seg ->
                         _state.update { st ->
@@ -145,19 +145,19 @@ class RecordingForegroundService : Service() {
                     onCompleted = { full, segs, _ ->
                         finalTranscriptDeferred?.complete(full to segs)
                     },
-                    onError = { _, msg ->
-                        _state.update { it.copy(statusNote = "Audio only ($msg)") }
+                    onError = { _, _ ->
+                        _state.update { it.copy(localCoreConnected = false, statusNote = "Audio only") }
                         finalTranscriptDeferred?.complete("" to emptyList())
                     },
                 )
-            }.getOrElse { e ->
-                _state.update { it.copy(localCoreConnected = false, statusNote = "Audio only (LocalCore offline: ${e.message})") }
+            }.getOrElse {
+                _state.update { it.copy(localCoreConnected = false, statusNote = "Audio only") }
                 finalTranscriptDeferred?.complete("" to emptyList())
                 null
             }
             liveSessionId = sid
             if (sid != null) {
-                _state.update { it.copy(localCoreConnected = true, statusNote = "Live offline transcript") }
+                _state.update { it.copy(localCoreConnected = true, statusNote = "") }
             }
 
             val sampleRate = 16_000
@@ -240,7 +240,7 @@ class RecordingForegroundService : Service() {
             it.copy(
                 isFinalizing = save,
                 isPaused = false,
-                statusNote = if (save) "Finalizing offline transcript…" else "Cancelling…",
+                statusNote = if (save) "Saving…" else "Cancelling…",
             )
         }
 
